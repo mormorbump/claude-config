@@ -25,6 +25,13 @@
 !/scripts/
 !/scripts/**
 
+# CONDITIONS.md の雛形（ADR-0011）。CLAUDE.md が参照するので全マシンへ同期する
+!/templates/
+!/templates/**
+
+# hooks/scripts の Python import で生成されるバイトコード
+**/__pycache__/
+
 # 昇格知見の回帰eval(ADR-0007)。昇格先(CLAUDE.md/rules)がsyncされるためevalも同期する
 !/evals/
 !/evals/**

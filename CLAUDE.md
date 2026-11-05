@@ -12,3 +12,17 @@
 ## Fableを利用する際のmodel管理について
 実装にあたってはトークンを節約するためにOpus/Sonnetを適切にサブエージェントとして切り出して実行し、このメインセッション(Fable 5)は設計と監査、レビューに専念しろ。実装難易度が特に高いところはこのセッションでやってよい
 - 委譲規律: 委譲プロンプトの冒頭に「自分がRead/Edit/Bashで直接実装せよ。Agent/Taskでのサブエージェント生成は禁止（1体でも起動したら失敗扱い）」を必ず明記しろ。完了・stalled・failedのどの報告も実装の実態を保証しないので、採用前に必ずgrep/tsc/build/テストで着地を確認しろ。委譲中は委譲先と同じファイルを触るな。並列化するときはworktree分離か、触るファイルが重ならない分割に限れ
+
+<!-- claude-home:begin -->
+## CONDITIONS.md（実行ごとの条件と判断記録）
+
+- 長時間・自律タスクでは、プロジェクトの `.claude/CONDITIONS.md`（なければ `./CONDITIONS.md`）に今回だけの条件を書く。目的・完了条件・期限・制約・判断記録の 5 節。雛形は `~/.claude/templates/CONDITIONS.md`
+- 内容は SessionStart hook が毎セッション自動で注入する。注入文の先頭に「更新から N 日」「期限まで N 分」が付く。stale や期限切れと表示されたら、内容を信用せず先に更新する
+- Stop hook は CONDITIONS.md があるプロジェクトだけで動く。進捗の停滞（stall_minutes）と期限前（final_check_minutes）を知らせるので、「停滞時のチェック」「終盤確認」の節に従う
+- 判断記録は CONDITIONS.md の「判断記録」節に短く残す。書くのは「何を見て」「何と比べて」「何を比べていないか」。結論だけを書かない
+- 作業の物語（レポート）は実行中に書かない。必要なら別セッションが transcript から書く
+
+## 使用量の確認
+
+- `python3 ~/.claude/scripts/claude_usage.py --by day` で transcript の usage を集計する（message.id で重複排除、cache read 比率、1 リクエストの最大コンテキスト）
+<!-- claude-home:end -->

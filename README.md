@@ -36,7 +36,7 @@ git clone git@github.com:mormorbump/claude-skills.git ~/.claude/skills
 
 - **skills**: Stop hook(`hooks/sync-skills.sh`)が自動で双方向sync(commit→rebase→push)
 - **config(このrepo)**: Stop hook(`hooks/sync-config.sh`)が自動で双方向sync。commit前に追加行のsecretスキャンを行い、検出時はcommitを中止して通知する。rebase競合時も通知(手動解決)
-- **同期範囲は `.gitignore` のwhitelist方式で定義**(ADR-0001)。track対象に明示されたもの(CLAUDE.md / rules / adr / hooks / scripts / evals / settings.json等)だけが同期され、それ以外(metrics / memory / logs / settings.local.json / rules/private)は黙って除外される。**新しいディレクトリを同期させたい場合はwhitelistへの追加が必要**(追加漏れはエラーにならず、単に同期されない)
+- **同期範囲は `.gitignore` のwhitelist方式で定義**(ADR-0001)。track対象に明示されたもの(CLAUDE.md / rules / adr / hooks / scripts / templates / evals / settings.json等)だけが同期され、それ以外(metrics / memory / logs / settings.local.json / rules/private)は黙って除外される。**新しいディレクトリを同期させたい場合はwhitelistへの追加が必要**(追加漏れはエラーにならず、単に同期されない)
 - **反映タイミングはStop hook駆動**(デーモンではない)。別PCへの反映は、そのPCでClaude Codeのセッションが1ターン終了したときにfetch+rebaseで取り込まれる
 - **履歴リライト(force push)への追従**: sync-config.shが共通祖先の消失を検出すると、ローカルを`backup-before-reset-*`ブランチに退避して`origin/main`へ自動`reset --hard`する。未トラックのローカルデータ(metrics/memory/logs)は影響を受けない
 
@@ -63,7 +63,7 @@ graph TB
     end
 
     subgraph gitlayer["git層（全PCへ同期。範囲は.gitignoreのwhitelistで定義）"]
-        config["claude-config（このrepo）<br/>CLAUDE.md / rules / adr / hooks /<br/>scripts / settings.json / evals"]
+        config["claude-config（このrepo）<br/>CLAUDE.md / rules / adr / hooks /<br/>scripts / templates / settings.json / evals"]
         skills["claude-skills（別repo）"]
         vault["Obsidian vault（別系統: obsidian-gitが毎分push）<br/>Zettelkasten/PermanentNote"]
     end
