@@ -99,8 +99,8 @@
         "hooks": [
           {
             "type": "command",
-            "timeout": 30,
-            "command": "python3 \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/check_stall.py\""
+            "command": "python3 \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/check_stall.py\"",
+            "timeout": 30
           }
         ]
       }
@@ -110,8 +110,8 @@
         "hooks": [
           {
             "type": "command",
-            "timeout": 15,
-            "command": "python3 \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/inject_conditions.py\""
+            "command": "python3 \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks/inject_conditions.py\"",
+            "timeout": 15
           }
         ]
       }
@@ -157,6 +157,7 @@
   "skipDangerousModePermissionPrompt": true,
   "skipWorkflowUsageWarning": true,
   "preferredNotifChannel": "terminal_bell",
+  "switchModelsOnFlag": true,
   "inputNeededNotifEnabled": true,
   "agentPushNotifEnabled": true,
   "autoMode": {
@@ -187,5 +188,5 @@
     ]
   },
   "voiceEnabled": true,
-  "switchModelsOnFlag": true
+  "model": "opus[1m]"
 }
