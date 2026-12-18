@@ -203,7 +203,8 @@ def _human_prompt_text(obj: dict) -> str | None:
             text = "[画像]"
     else:
         return None
-    text = text.strip()
+    # アプリが本文に差し込む system-reminder 等は依頼文ではない
+    text = re.sub(r"<(system-reminder|ide_[a-z_]+)>.*?</\1>", "", text, flags=re.S).strip()
     if origin is None and (not text or text.startswith("<")):
         return None  # origin の無い古い形式では、コマンド出力などのタグ付き行を除く
     return text or None
