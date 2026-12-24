@@ -2,6 +2,7 @@
   "env": {
     "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "1"
   },
+  "model": "opus[1m]",
   "hooks": {
     "UserPromptSubmit": [
       {
@@ -125,7 +126,9 @@
     "tsumiki@tsumiki": true,
     "shinkoku@shinkoku": true,
     "compact-plus@compact-plus-local": true,
-    "jev-lint@jev-lint": true
+    "jev-lint@jev-lint": true,
+    "frontend-design@claude-plugins-official": true,
+    "claude-md-management@claude-plugins-official": true
   },
   "extraKnownMarketplaces": {
     "tsumiki": {
@@ -150,6 +153,12 @@
       "source": {
         "source": "github",
         "repo": "mizchi/jev-lint"
+      }
+    },
+    "claude-plugins-official": {
+      "source": {
+        "source": "github",
+        "repo": "anthropics/claude-plugins-official"
       }
     }
   },
@@ -187,6 +196,5 @@
       "**Org-specific CLIs**: None configured — observed non-standard CLIs are general-purpose tooling (ccusage, yt-dlp, clawhub, openclaw, nodebrew, brew, npx, osascript)"
     ]
   },
-  "voiceEnabled": true,
-  "model": "opus[1m]"
+  "voiceEnabled": true
 }
