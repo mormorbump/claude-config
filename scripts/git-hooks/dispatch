@@ -1,7 +1,7 @@
 #!/bin/bash
 # 全リポジトリ共通の git フック（git config --global core.hooksPath で有効にする）
 #
-#   pre-commit : gitleaks でステージ済みの差分を調べ、秘密情報があればコミットを止める
+#   pre-commit : gitleaks でステージ済みの差分を調べ、秘密情報があればコミットを止める（1MBを超える変更は外す）
 #   pre-push   : semgrep で push するファイルを調べ、結果を表示する（既定では止めない）
 #   どのフックも、最後にリポジトリ自身の .git/hooks/<名前> を呼ぶ
 #
@@ -22,7 +22,14 @@ input=""
 
 if [ "$name" = "pre-commit" ] && [ "$(setting gitleaks)" != "off" ]; then
   if command -v gitleaks >/dev/null 2>&1; then
-    out="$(gitleaks git --pre-commit --staged --redact --no-banner --log-level error --verbose --exit-code 42 2>&1)"
+    # 圧縮済みJSのような大きなファイルは1本で1分以上かかるので、変更が1MBを超えるものは調べない
+    while IFS= read -r -d '' f; do
+      size="$(git cat-file -s ":$f" 2>/dev/null)"
+      [ "${size:-0}" -gt 1000000 ] || continue
+      size="$(git diff --cached -U0 -- "$f" | wc -c)"
+      [ "$size" -gt 1000000 ] && say "変更が1MBを超えるので秘密情報の検査から外しました: $f"
+    done < <(git diff --cached --name-only -z --diff-filter=ACMR 2>/dev/null)
+    out="$(gitleaks git --pre-commit --staged --redact --no-banner --log-level error --verbose --exit-code 42 --max-target-megabytes 1 2>&1)"
     code=$?
     if [ "$code" -eq 42 ]; then
       printf '%s\n' "$out" >&2
