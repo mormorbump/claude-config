@@ -39,3 +39,18 @@ ADR-0004 で `~/.claude/tmp/` に移したが、plugin は TMPDIR 固定でパ�
 - PreCompact hook の timeout は 180s。compact がその分遅くなる
 - 60% は 1M context 前提の閾値。200K セッション主体なら statusline の `COMPACT_WARN_THRESHOLD` を 75-80 へ
 - 検証: `hooks/tests/test-compact-hooks.sh`（statusline → plugin hook の marker 受け渡しを実 plugin で統合テスト、13 assertions）
+
+## 追記（2026-12-24）: 1.3.2 への更新と登録名の変更
+
+- 配布元が 2026-07-23 に marketplace 名を `compact-plus-local` から `compact-plus` へ変えた。`settings.json` の `enabledPlugins` と `extraKnownMarketplaces` を新しい名前に書き換え、1.0.2 から 1.3.2 に更新した
+- 同じ配布元が旧名で登録済みだと、`marketplace add` は成功と表示されても新しい名前を登録しない。先に旧名を外す
+
+  ```bash
+  claude plugin uninstall compact-plus@compact-plus-local
+  claude plugin marketplace remove compact-plus-local
+  claude plugin marketplace add u-ichi/compact-plus --scope user
+  claude plugin install compact-plus@compact-plus
+  ```
+
+- プラグイン本体と版の情報（`~/.claude/plugins/`）は同期の対象外なので、更新は PC ごとに行う
+- 1.3.2 の `/compact-plus` skill は `$CLAUDE_CODE_SESSION_ID` を使い、`~/.claude/scripts/get-session-id.sh` を参照しない。「残したもの」に挙げた session-map hook と `get-session-id.sh` は、plugin の前提ではなくなった

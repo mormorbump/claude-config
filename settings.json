@@ -124,26 +124,20 @@
   },
   "enabledPlugins": {
     "shinkoku@shinkoku": true,
-    "compact-plus@compact-plus-local": true,
     "jev-lint@jev-lint": true,
     "frontend-design@claude-plugins-official": true,
     "claude-md-management@claude-plugins-official": true,
     "yomiyasu@yomiyasu": true,
     "explainer@explainer": true,
     "pstack@cursor-plugins": true,
-    "cyclomatic-complexity@cyclomatic-complexity-skill": true
+    "cyclomatic-complexity@cyclomatic-complexity-skill": true,
+    "compact-plus@compact-plus": true
   },
   "extraKnownMarketplaces": {
     "shinkoku": {
       "source": {
         "source": "github",
         "repo": "kazukinagata/shinkoku"
-      }
-    },
-    "compact-plus-local": {
-      "source": {
-        "source": "github",
-        "repo": "u-ichi/compact-plus"
       }
     },
     "jev-lint": {
@@ -180,6 +174,12 @@
       "source": {
         "source": "github",
         "repo": "saurabhkumar8112/cyclomatic-complexity-skill"
+      }
+    },
+    "compact-plus": {
+      "source": {
+        "source": "github",
+        "repo": "u-ichi/compact-plus"
       }
     }
   },

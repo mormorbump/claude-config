@@ -5,7 +5,7 @@
 # 実行: bash ~/.claude/hooks/tests/test-compact-hooks.sh
 
 HOOKS="$HOME/.claude/hooks"
-PLUGIN_HOOKS=$(ls -d "$HOME/.claude/plugins/cache/compact-plus-local/compact-plus/"*/hooks 2>/dev/null | sort | tail -1)
+PLUGIN_HOOKS=$(ls -d "$HOME/.claude/plugins/cache/compact-plus/compact-plus/"*/hooks 2>/dev/null | sort | tail -1)
 SANDBOX=$(mktemp -d)
 # statusline は CLAUDE_TMP_BASE、plugin は TMPDIR を見る。両方を sandbox に向ける
 export CLAUDE_TMP_BASE="$SANDBOX"
@@ -53,7 +53,7 @@ SL_LOW="{\"session_id\":\"$SID\",\"model\":{\"id\":\"m\"},\"workspace\":{\"curre
 echo "$SL_LOW" | bash "$HOME/.claude/statusline-command.sh" >/dev/null
 check "statusline: 42% では warn marker を書かない" test ! -f "$SANDBOX/claude-compact-warn/$SID"
 
-# --- 6. get-session-id.sh / session-map hook (plugin skill の前提インフラ) ---
+# --- 6. get-session-id.sh / session-map hook (plugin 1.3.2 以降は参照しない) ---
 OUT=$(CLAUDE_SESSION_ID="env-sess" "$HOME/.claude/scripts/get-session-id.sh")
 check "get-session-id: CLAUDE_SESSION_ID を優先する" test "$OUT" = "env-sess"
 echo '{}' | "$HOOKS/userpromptsubmit-session-map.sh"
