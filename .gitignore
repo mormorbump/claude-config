@@ -49,5 +49,7 @@
 !/.claude/**
 # セッションごとの git worktree。参照や残ったファイルが auto-sync で公開されるのを防ぐ（ADR-0006）
 /.claude/worktrees/
+# マシンローカルの permission 設定（ADR-0001）
+/.claude/settings.local.json
 # クラウド側で session-start.sh が clone する claude-skills。生成物なのでtrackしない（ADR-0006の原則）
 /.claude/skills/

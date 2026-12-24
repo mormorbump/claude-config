@@ -38,6 +38,7 @@ commit 内容は「レート値の1行上書き」だけで、履歴に残す価
   worktree への参照（gitlink）を main に登録していた。worktree でコミットするたびに auto-sync の commit も増えた。
 - worktree を消した後に同じ場所へファイルが作られると、通常のファイルとして公開リポジトリに push される。
 - `.gitignore` に `/.claude/worktrees/` を追加し、登録済みの参照を `git rm --cached` で外した。
+- 同じ原因で `.claude/settings.local.json` も同期されていたため、同じ方法で外した。
 
 ## 原則
 
