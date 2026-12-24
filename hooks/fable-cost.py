@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""セッション料金通知 / 実モデル単価と Fable 換算の両方で、今回と累計を日本円で通知する。
+"""セッション料金通知 / 実際に動いたモデルの API 単価で、今回と累計を日本円で通知する。
 
 Claude Code の Stop フックから stdin 経由で transcript_path を受け取り、
 macOS 通知(osascript)に次を表示する:
 
     タイトル  : セッション名(デスクトップアプリのタイトル)
     サブタイトル: 今回の依頼文(最後に人が送ったプロンプトの先頭)
-    本文      : 実モデル単価での今回/累計、Fable 換算の今回/累計、モデル内訳
+    本文      : 実モデル単価での今回/累計、モデル内訳・API 呼び出し回数・USD・為替
+    (Fable 換算額は --json の fable_usd にだけ出す)
 
 手動実行:
     python3 fable-cost.py                # cwd から現在のセッションを自動検出して通知
@@ -326,17 +327,16 @@ def build_message(s: dict, agg: dict, fx: float) -> dict:
     title = _clip(s["title"] or "Claude Code", TITLE_MAX)
     subtitle = _clip(s["task"] or "", TASK_MAX)
     t, tt = agg["total"], agg["turn"]
-    ref = display_name(FABLE_REF)
     lines = [
-        f"実額 今回 {_yen(tt['usd'], fx)} / 累計 {_yen(t['usd'], fx)}（{_models_label(agg['turn_by_model'] or agg['by_model'])}）",
-        f"{ref}換算 今回 {_yen(tt['fable_usd'], fx)} / 累計 {_yen(t['fable_usd'], fx)}",
+        f"今回 {_yen(tt['usd'], fx)} / 累計 {_yen(t['usd'], fx)}（{_models_label(agg['turn_by_model'] or agg['by_model'])}）",
     ]
-    detail = [f"{t['requests']}応答", f"${t['usd']:,.2f}", f"@¥{fx:.1f}"]
-    if agg["subagents"]["requests"]:
-        detail.insert(1, f"サブ{_yen(agg['subagents']['usd'], fx)}")
+    detail = []
     if len(agg["by_model"]) > 1:
-        detail.insert(0, " ".join(f"{k} {_yen(v['usd'], fx)}" for k, v in
-                                  sorted(agg["by_model"].items(), key=lambda kv: -kv[1]["usd"])))
+        detail.append(" ".join(f"{k} {_yen(v['usd'], fx)}" for k, v in
+                               sorted(agg["by_model"].items(), key=lambda kv: -kv[1]["usd"])))
+    if agg["subagents"]["requests"]:
+        detail.append(f"うちサブエージェント {_yen(agg['subagents']['usd'], fx)}")
+    detail += [f"API呼び出し {t['requests']}回", f"累計 ${t['usd']:,.2f}", f"1ドル=¥{fx:.1f}"]
     if agg["unpriced"]:
         detail.append("単価不明: " + ",".join(agg["unpriced"]))
     lines.append(" · ".join(detail))
