@@ -141,6 +141,9 @@ sequenceDiagram
   JSON の deny/ask（exit 0）はあくまで正常系の判定手段。
   理由: exit 0 + JSON なしは「判断なし=通常フロー」であり、trap 内で JSON 生成に失敗する
   深いクラッシュ時に fail-open になるため、JSON に依存しない exit 2 を最後の砦とする。
+  正規表現の検査は grep の終了コードだけで判定し、grep の失敗もブロックする（2026-12-24 追記）。
+  `printf | grep -q` を `pipefail` のまま読むと、長いコマンドで printf が SIGPIPE になり、
+  一致したのに「一致なし」と扱っていた。
 - PostToolUse（計測）: どんなエラーでも exit 0。計測がエージェントの動作を妨げてはならない。
 
 ### 2. 秘密ファイル読み取りは deny でなく ask

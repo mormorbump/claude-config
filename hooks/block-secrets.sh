@@ -321,9 +321,23 @@ is_readonly() {
   return 1
 }
 
+# COMMAND が正規表現に一致するか（引数は grep へ渡す）。
+# grep -q は一致した時点でパイプを閉じるので、入力が長いと printf が SIGPIPE で失敗する。
+# pipefail の下でそれを「一致なし」と読むと検査が素通りするため、grep の終了コードだけを見る。
+# grep 自体の失敗（2 以上）は fail-closed でブロックする。
+command_matches() {
+  local rc=0
+  printf '%s' "$COMMAND" 2>/dev/null | grep -q "$@" || rc=${PIPESTATUS[1]}
+  if [ "$rc" -gt 1 ]; then
+    echo "block-secrets.sh: grep が失敗しました (rc=$rc)。fail-closed によりブロックします。" >&2
+    exit 2
+  fi
+  return "$rc"
+}
+
 # --- 秘密情報の漏洩・設定をブロック ---
 if ! is_readonly "$FIRST_CMD"; then
-  if printf '%s' "$COMMAND" | grep -qEi \
+  if command_matches -Ei \
     '(export|set)\s+\w*(PASSWORD|SECRET|TOKEN|API_KEY)\w*=|'\
 '(curl|wget|http)\b.*(-H|--header)\s.*\b(Authorization|Bearer|X-API-Key)\b|'\
 'echo\s.*\$(PASSWORD|SECRET|TOKEN|API_KEY)\b'; then
@@ -333,29 +347,29 @@ fi
 
 # --- .env / credentials ファイルへの書き込みをブロック（openssl 除外） ---
 IS_OPENSSL=false
-if printf '%s' "$COMMAND" | grep -qE '\bopenssl\b'; then IS_OPENSSL=true; fi
+if command_matches -E '\bopenssl\b'; then IS_OPENSSL=true; fi
 
 if [ "$IS_OPENSSL" = "false" ]; then
-  if printf '%s' "$COMMAND" | grep -qE '(>|tee|cp|mv)\s+\S*\.(env|credentials|pem|key)\b'; then
+  if command_matches -E '(>|tee|cp|mv)\s+\S*\.(env|credentials|pem|key)\b'; then
     deny ".env / 認証ファイルへの書き込みがブロックされました（openssl での鍵/証明書生成は除外）"
   fi
 fi
 
 # --- 危険な削除コマンドをブロック ---
 IS_AWS_S3=false
-if printf '%s' "$COMMAND" | grep -qE '\baws\s+s3\b'; then IS_AWS_S3=true; fi
+if command_matches -E '\baws\s+s3\b'; then IS_AWS_S3=true; fi
 
 if ! is_readonly "$FIRST_CMD" && [ "$IS_AWS_S3" = "false" ]; then
   # フラグは「空白の直後に - で始まるトークン」に限定する。
   # 素の -[a-zA-Z]*r だと job-runner-test のようなハイフン入りパス名の
   # 「-runner」を -r フラグと誤検知する。また [rR] で rm -Rf（大文字R=再帰）も捕捉。
   # セグメント区切りに & を含め、`rm -r x && foo -f` の跨ぎマッチも防ぐ。
-  if printf '%s' "$COMMAND" | grep -qE '\brm\b' && \
-     printf '%s' "$COMMAND" | grep -qE '\brm\b[^|;&]*[[:space:]]-[a-zA-Z]*[rR]' && \
-     printf '%s' "$COMMAND" | grep -qE '\brm\b[^|;&]*[[:space:]]-[a-zA-Z]*f'; then
+  if command_matches -E '\brm\b' && \
+     command_matches -E '\brm\b[^|;&]*[[:space:]]-[a-zA-Z]*[rR]' && \
+     command_matches -E '\brm\b[^|;&]*[[:space:]]-[a-zA-Z]*f'; then
     deny "rm -rf (再帰的強制削除) は禁止されています"
   fi
-  if printf '%s' "$COMMAND" | grep -qE '\brm\b[^|;&]*[[:space:]]--recursive\b.*[[:space:]]--force\b|\brm\b[^|;&]*[[:space:]]--force\b.*[[:space:]]--recursive\b'; then
+  if command_matches -E '\brm\b[^|;&]*[[:space:]]--recursive\b.*[[:space:]]--force\b|\brm\b[^|;&]*[[:space:]]--force\b.*[[:space:]]--recursive\b'; then
     deny "rm --recursive --force は禁止されています"
   fi
 fi

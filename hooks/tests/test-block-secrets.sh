@@ -278,6 +278,16 @@ $ECHO_ENV";                                                                asser
 run_long "echo $(long_body 20000 | tr -d ' \n')";                          assert_allow "空白のない 20KB の 1 語"
 run_long "cat .env {,$(printf '{,%.0s' {1..2000})";                         assert_decision "閉じないブレースの連続" "ask"
 
+# grep -q が先に終わって printf が SIGPIPE で失敗しても、一致を取りこぼさない
+# （パイプの容量 64KB を超えると必ず起きる）
+LONG_TAIL=$(long_body 100000)
+run_long "$RMRF
+$LONG_TAIL";                                                               assert_decision "100KB の先頭に rm -rf" "deny"
+run_long "$EXP API_KEY=xxx
+$LONG_TAIL";                                                               assert_decision "100KB の先頭に export API_KEY" "deny"
+run_long "$ECHO_ENV
+$LONG_TAIL";                                                               assert_decision "100KB の先頭に echo secret > .env" "deny"
+
 # 候補の列挙に失敗したら、素通りさせず止める
 NOAWK_BIN="$TMP/noawk"; mkdir -p "$NOAWK_BIN"
 for tool in bash cat sed grep jq xargs basename readlink; do ln -sf "$(command -v "$tool")" "$NOAWK_BIN/$tool"; done
