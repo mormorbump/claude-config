@@ -1,6 +1,6 @@
 #!/bin/bash
 # UserPromptSubmit hook: claude 本体プロセスの PID → session_id の対応を書く。
-# compact-prep skill の get-session-id.sh がプロセス祖先を辿ってこの map を読む。
+# compact-plus の skill が呼ぶ get-session-id.sh がプロセス祖先を辿ってこの map を読む。
 # fail-open (常に exit 0)
 
 set -uo pipefail

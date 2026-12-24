@@ -1,5 +1,5 @@
 #!/bin/bash
-# 現在の Claude Code セッション ID を stdout に出力する（compact-prep skill 用）
+# 現在の Claude Code セッション ID を stdout に出力する（compact-plus の skill 用）
 # 解決順:
 #   1. $CLAUDE_SESSION_ID 環境変数
 #   2. プロセス祖先を辿って claude 本体 PID を特定 → session-map を読む
