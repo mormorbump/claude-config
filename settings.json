@@ -123,7 +123,6 @@
     "command": "bash $HOME/.claude/statusline-command.sh"
   },
   "enabledPlugins": {
-    "tsumiki@tsumiki": true,
     "shinkoku@shinkoku": true,
     "compact-plus@compact-plus-local": true,
     "jev-lint@jev-lint": true,
@@ -135,12 +134,6 @@
     "cyclomatic-complexity@cyclomatic-complexity-skill": true
   },
   "extraKnownMarketplaces": {
-    "tsumiki": {
-      "source": {
-        "source": "git",
-        "url": "https://github.com/classmethod/tsumiki.git"
-      }
-    },
     "shinkoku": {
       "source": {
         "source": "github",
