@@ -32,6 +32,13 @@ commit 内容は「レート値の1行上書き」だけで、履歴に残す価
 - `git rm --cached hooks/.fable-cost-rate.json`（ディスク上のファイルは残す＝hook は従来通り動く）
 - 膠着解消として、レート上書きだけのローカル先行 commit を `git reset --hard origin/main` で破棄しリモートへ追従
 
+### 追記（2026-12-24）: `.claude/worktrees/` の除外
+
+- `!/.claude/**`（ADR-0010）が Claude Code の作る git worktree も対象に含め、auto-sync の `git add -A` が
+  worktree への参照（gitlink）を main に登録していた。worktree でコミットするたびに auto-sync の commit も増えた。
+- worktree を消した後に同じ場所へファイルが作られると、通常のファイルとして公開リポジトリに push される。
+- `.gitignore` に `/.claude/worktrees/` を追加し、登録済みの参照を `git rm --cached` で外した。
+
 ## 原則
 
 **hooks/** を whitelist で丸ごとトラックする構成上、「マシンごとに変わる生成物 / 状態ファイル / キャッシュ」を hooks 配下に置くと同じ膠着を再発させる。この種のファイルは:
