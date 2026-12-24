@@ -67,8 +67,16 @@ ask()  { emit_decision "ask"  "$1"; }
 is_secret_pathlike() {
   # $1 = パス様トークン（ディレクトリを含みうる）
   local p="$1"
-  local base
-  base=$(basename -- "$p") || return 1
+  # basename(1) と同じ結果を、プロセスを起動せずに求める（全トークンで呼ばれるため）。
+  local base="${p%"${p##*[!/]}"}"          # 末尾の / を除く
+  if [ "${#base}" -gt 1024 ]; then
+    # bash 3.2 の ${x##*/} は長さの二乗の時間がかかるので、末尾だけを見る。
+    # 1 要素が 1024 文字を超えるパスは存在しえない（NAME_MAX は 255）。
+    base="${base: -1024}"
+    case "$base" in */*) ;; *) return 1 ;; esac
+  fi
+  base="${base##*/}"
+  base="${base%"${base##*[!$'\n']}"}"      # $(basename) と同じく末尾の改行を除く
 
   # --- 許可（誤検知回避）: これらは秘密扱いしない ---
   case "$base" in
@@ -106,7 +114,9 @@ is_secret_pathlike() {
 # パス絶対化: cwd 基準 + チルダ/$HOME 展開。純文字列処理のみ（プロセス起動なし）。
 # 毎 Bash コマンドの全トークンに対して呼ばれるため、ここで readlink/python3 を
 # 起動してはならない（1コマンド1秒超の遅延実測あり）。
+# 結果は変数 ABS に入れる。$(...) で受けるとトークンごとに fork するため。
 # ------------------------------------------------------------------
+ABS=""
 absolutize() {
   local p="$1"
   # チルダ展開
@@ -125,7 +135,7 @@ absolutize() {
     /*) : ;;
     *) [ -n "$CWD" ] && p="$CWD/$p" ;;
   esac
-  printf '%s' "$p"
+  ABS="$p"
 }
 
 # ------------------------------------------------------------------
@@ -148,96 +158,115 @@ resolve_symlink() {
 
 # 互換ラッパ（絶対化 + symlink のときのみ解決）
 resolve_path() {
-  local abs
-  abs=$(absolutize "$1")
-  if [ -L "$abs" ]; then
-    resolve_symlink "$abs"
+  absolutize "$1"
+  if [ -L "$ABS" ]; then
+    resolve_symlink "$ABS"
   else
-    printf '%s' "$abs"
+    printf '%s' "$ABS"
   fi
 }
 
 # ------------------------------------------------------------------
-# 最低限のブレース展開: {a,b} を含む1トークンを複数トークンへ
-# echo で改行区切り出力
+# 候補の列挙: コマンドを語に分け、引用符を外し、ブレースとグロブを展開して
+# 1 行 1 件で出力する。
+#
+# 全体を 1 つのサブシェルで動かす。語ごとに $(...) や < <(...) を使ってはならない:
+#   - fork が語数に比例して増え、20KB のコマンドで 10 秒以上かかる。
+#   - bash 3.2 は関数内の < <(...) の fd を関数が返るまで閉じない。約 250 語で fd が
+#     256 に届くとヒープを壊し、子プロセスが CPU 100% の無限ループに入る。
 # ------------------------------------------------------------------
-brace_expand() {
-  local tok="$1"
-  # {a,b,c} を1組だけ含む単純ケースに対応
-  case "$tok" in
-    *"{"*","*"}"*)
-      local pre inner post
-      pre="${tok%%\{*}"
-      inner="${tok#*\{}"
-      inner="${inner%%\}*}"
-      post="${tok#*\}}"
-      local IFS=','
-      local part
-      for part in $inner; do
-        printf '%s\n' "${pre}${part}${post}"
-      done
+
+# 展開済みの 1 件を出力する。グロブは一致したパスに置き換える（なければそのまま）。
+emit_candidate() {
+  case "$1" in
+    "") return 0 ;;
+    *$'\n'*)
+      # 改行を含むファイル名が混ざったときは行ごとに扱う
+      emit_candidate "${1%%$'\n'*}"
+      emit_candidate "${1#*$'\n'}"
+      return 0
       ;;
-    *)
-      printf '%s\n' "$tok"
+    *"*"*|*"?"*|*"["*)
+      compgen -G "$1" 2>/dev/null && return 0
       ;;
   esac
+  # OS のパス長の上限（macOS 1024、Linux 4096）を超えるものは実在しないので出さない。
+  # 8192 は ~ や ${HOME} の展開で縮む分を見込んだ値。
+  [ "${#1}" -gt 8192 ] || printf '%s\n' "$1"
+}
+
+# 最低限のブレース展開: {a,b,c} を1組だけ含む単純ケースに対応
+emit_brace_expanded() {
+  local tok="$1" pre rest inner post part
+  case "$tok" in
+    *"{"*) ;;
+    *) emit_candidate "$tok"; return ;;
+  esac
+  pre="${tok%%\{*}"
+  rest="${tok:$((${#pre} + 1))}"           # 最初の { より後ろ
+  # { の後に , があり、その後に } があるときだけ展開する。
+  # *"{"*","*"}"* と一度に照合すると、閉じない {, が続く入力で長さの三乗の時間がかかる。
+  inner="${rest%%,*}"
+  case "${rest:${#inner}}" in
+    *"}"*) ;;
+    *) emit_candidate "$tok"; return ;;
+  esac
+  inner="${rest%%\}*}"
+  post="${tok%%\}*}"
+  post="${tok:$((${#post} + 1))}"
+  local IFS=','
+  for part in $inner; do
+    emit_candidate "${pre}${part}${post}"
+  done
+}
+
+list_candidates() {
+  local words tok
+  # 同じ語は何度調べても結果が同じなので、最初の 1 回だけ残す（順序は保つ）。
+  # 語の区切りは bash の IFS と同じ空白・タブ・改行。
+  words=$(printf '%s\n' "$1" | LC_ALL=C awk '{ for (i = 1; i <= NF; i++) if (!seen[$i]++) print $i }') || return 1
+  # shellcheck disable=SC2086
+  for tok in $words; do
+    case "$tok" in
+      -*|"") continue ;;
+      [\"\'\(]*|*[\"\'\;,\)])
+        tok="${tok%\"}"; tok="${tok#\"}"
+        tok="${tok%\'}"; tok="${tok#\'}"
+        tok="${tok%;}"; tok="${tok%,}"; tok="${tok%)}"; tok="${tok#(}"
+        ;;
+    esac
+    emit_brace_expanded "$tok"
+  done
+  return 0
 }
 
 # ------------------------------------------------------------------
 # Bash コマンドから「パス様トークン」を抽出し、実在する秘密ファイルなら ask
 # ------------------------------------------------------------------
 check_bash_read() {
-  local command="$1"
-  local tok
-  # shellcheck disable=SC2086
-  for tok in $command; do
-    case "$tok" in
-      -*|"") continue ;;
-    esac
-    tok="${tok%\"}"; tok="${tok#\"}"
-    tok="${tok%\'}"; tok="${tok#\'}"
-    tok="${tok%;}"; tok="${tok%,}"; tok="${tok%)}"; tok="${tok#(}"
+  local candidates cand resolved
+  # 列挙が途中で落ちたら set -e と EXIT trap で exit 2 になる（local と分けて代入する）。
+  candidates=$(list_candidates "$1")
 
-    local expanded
-    while IFS= read -r expanded; do
-      [ -z "$expanded" ] && continue
-
-      local candidates=()
-      case "$expanded" in
-        *"*"*|*"?"*|*"["*)
-          local g
-          while IFS= read -r g; do
-            [ -n "$g" ] && candidates+=("$g")
-          done < <(compgen -G "$expanded" 2>/dev/null || true)
-          [ ${#candidates[@]} -eq 0 ] && candidates=("$expanded")
-          ;;
-        *)
-          candidates=("$expanded")
-          ;;
-      esac
-
-      local cand
-      for cand in "${candidates[@]}"; do
-        local abs
-        abs=$(absolutize "$cand") || true
-        # 1) トークン basename が秘密パターンに合致 → 実在チェック → ask
-        if is_secret_pathlike "$cand"; then
-          if [ -f "$abs" ]; then
-            ask "秘密ファイルの読み取りの可能性があります: $cand"
-          fi
-        elif [ -L "$abs" ]; then
-          # 2) トークン名は秘密パターンでないが symlink → リンク先を解決し
-          #    リンク先 basename が秘密パターンなら ask（symlink 回避経路対策）。
-          #    -L 確認後にのみ resolve_symlink（プロセス起動）を呼ぶ — 全トークンで
-          #    起動すると1コマンド1秒超の遅延になる。
-          local resolved
-          resolved=$(resolve_symlink "$abs") || true
-          if [ -f "$resolved" ] && is_secret_pathlike "$resolved"; then
-            ask "秘密ファイル(シンボリックリンク経由)の読み取りの可能性があります: $cand"
-          fi
-        fi
-      done
-    done < <(brace_expand "$tok")
+  set -f   # 展開は済んでいる。以降は候補を再展開しない
+  local IFS=$'\n'
+  for cand in $candidates; do
+    absolutize "$cand"
+    # 1) トークン basename が秘密パターンに合致 → 実在チェック → ask
+    if is_secret_pathlike "$cand"; then
+      if [ -f "$ABS" ]; then
+        ask "秘密ファイルの読み取りの可能性があります: $cand"
+      fi
+    elif [ -L "$ABS" ]; then
+      # 2) トークン名は秘密パターンでないが symlink → リンク先を解決し
+      #    リンク先 basename が秘密パターンなら ask（symlink 回避経路対策）。
+      #    -L 確認後にのみ resolve_symlink（プロセス起動）を呼ぶ — 全トークンで
+      #    起動すると1コマンド1秒超の遅延になる。
+      resolved=$(resolve_symlink "$ABS") || true
+      if [ -f "$resolved" ] && is_secret_pathlike "$resolved"; then
+        ask "秘密ファイル(シンボリックリンク経由)の読み取りの可能性があります: $cand"
+      fi
+    fi
   done
 }
 

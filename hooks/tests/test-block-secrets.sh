@@ -9,7 +9,8 @@
 #
 # 注意: このスクリプト自身は set -e を使わない（hook の non-zero を正常に評価するため）。
 
-HOOK="$(cd "$(dirname "$0")/.." && pwd)/block-secrets.sh"
+# 別の版と比べるときは HOOK=/path/to/other.sh で差し替える
+HOOK="${HOOK:-$(cd "$(dirname "$0")/.." && pwd)/block-secrets.sh}"
 
 PASS=0
 FAIL=0
@@ -67,7 +68,7 @@ assert_allow() {
   if [ "$RC" = "0" ] && [ -z "$OUT" ]; then
     echo "PASS: $name (allow)"; PASS=$((PASS+1))
   else
-    echo "FAIL: $name (expected allow=no-output+exit0, got rc=$RC out=<$OUT>)"; FAIL=$((FAIL+1))
+    echo "FAIL: $name (expected allow=no-output+exit0, got rc=$RC out=<${OUT:0:300}>)"; FAIL=$((FAIL+1))
   fi
 }
 
@@ -78,7 +79,7 @@ assert_decision() {
   if [ "$RC" = "0" ] && [ "$got" = "$want" ]; then
     echo "PASS: $name ($want)"; PASS=$((PASS+1))
   else
-    echo "FAIL: $name (expected $want+exit0, got rc=$RC decision=<$got> out=<$OUT>)"; FAIL=$((FAIL+1))
+    echo "FAIL: $name (expected $want+exit0, got rc=$RC decision=<$got> out=<${OUT:0:300}>)"; FAIL=$((FAIL+1))
   fi
 }
 
@@ -88,7 +89,7 @@ assert_block() {
   if [ "$RC" = "2" ]; then
     echo "PASS: $name (block/exit2)"; PASS=$((PASS+1))
   else
-    echo "FAIL: $name (expected exit2, got rc=$RC out=<$OUT>)"; FAIL=$((FAIL+1))
+    echo "FAIL: $name (expected exit2, got rc=$RC out=<${OUT:0:300}>)"; FAIL=$((FAIL+1))
   fi
 }
 
@@ -146,7 +147,7 @@ for c in "${HARMLESS[@]}"; do
   if [ "$RC" = "0" ] && [ -z "$OUT" ]; then
     HARMLESS_OK=$((HARMLESS_OK+1))
   else
-    echo "  (harmless FAIL: <$c> rc=$RC out=<$OUT>)"
+    echo "  (harmless FAIL: <$c> rc=$RC out=<${OUT:0:300}>)"
   fi
 done
 if [ "$HARMLESS_OK" = "${#HARMLESS[@]}" ]; then
@@ -204,6 +205,84 @@ run_hook "$(mkjson Bash "$TMP" command "$RMRF_LONG")";                        as
 # 既知の穴の固定: 変数展開は追わない → allow
 # ==================================================================
 run_hook "$(mkjson Bash "$TMP" command "F=.env; cat \$F")";                assert_allow "既知の穴: F=.env; cat \$F (allow)"
+
+# ==================================================================
+# トークンの展開（引用符・ブレース・グロブ・~・symlink）
+# グロブは hook プロセスの cwd で評価されるので絶対パスで書く
+# ==================================================================
+# bash 3.2 は "$(... "{a,b}")" の中のブレースも展開するので、変数を介して渡す
+BRACE_SECRET='cat {README.md,.env}'
+BRACE_PLAIN='cat {README.md,src}'
+run_hook "$(mkjson Bash "$TMP" command "cat \"$TMP/.env\"")";              assert_decision "二重引用符つき" "ask"
+run_hook "$(mkjson Bash "$TMP" command "(cat .env);")";                    assert_decision "括弧・セミコロンつき" "ask"
+run_hook "$(mkjson Bash "$TMP" command "$BRACE_SECRET")";                  assert_decision "ブレース展開" "ask"
+run_hook "$(mkjson Bash "$TMP" command "$BRACE_PLAIN")";                   assert_allow "ブレース展開（秘密なし）"
+run_hook "$(mkjson Bash "$TMP" command "cat $TMP/.en*")";                  assert_decision "グロブ" "ask"
+run_hook "$(mkjson Bash "$TMP" command "cat \"$TMP/config/*.pem\"")";      assert_decision "引用符つきグロブ" "ask"
+run_hook "$(mkjson Bash "$TMP" command "cat $TMP/link-*")";                assert_decision "グロブ→symlink→.env" "ask"
+run_hook "$(mkjson Bash "$TMP" command "cat $TMP/READ*")";                 assert_allow "グロブ（秘密なし）"
+REAL_HOME="$HOME"; export HOME="$TMP"
+run_hook "$(mkjson Bash "/" command "cat ~/.env")";                        assert_decision "~/.env" "ask"
+run_hook "$(mkjson Bash "/" command "cat \${HOME}/.env")";                 assert_decision "\${HOME}/.env" "ask"
+export HOME="$REAL_HOME"
+run_hook "$(mkjson Read "$TMP" file_path "$TMP/config/secrets.pem")";      assert_decision "Read 絶対パス" "ask"
+run_hook "$(mkjson Read "$TMP" file_path "$TMP/src.pem/main.txt")";        assert_allow "Read ディレクトリ名だけが秘密風"
+
+# ==================================================================
+# 長い入力（heredoc の埋め込みなど）
+#
+# bash 3.2 は関数内のプロセス置換 < <(...) の fd を関数が返るまで閉じず、fd が 256 に
+# 届くとヒープを壊して子プロセスが無限ループする。トークンごとに使うと約 250 語で起きる。
+# ulimit -n 256 の下では、同じ fd の漏れが無限ループではなく exit 2 として現れる。
+# ==================================================================
+long_body() {
+  # $1 = 目標バイト数。同じ語ばかりにならないよう番号を混ぜる
+  awk -v max="$1" 'BEGIN {
+    while (n < max) {
+      i++
+      line = sprintf("def handle_%d(self, items):\n    area = width * height * %d  # step %d\n    self.rows[%d] = {\"name\": \"item_%d\", \"tags\": [\"a\", \"b\"]}\n", i, i, i, i, i)
+      n += length(line); printf "%s", line
+    }
+  }'
+}
+# run_long: fd の上限を下げて実行し、CPU 秒（user+sys）を CPU に入れる。
+# 経過時間はほかのプロセスの負荷で揺れるので判定に使わない。
+run_long() {
+  local input; input=$(mkjson Bash "$TMP" command "$1")
+  local TIMEFORMAT='%U %S'
+  { time OUT=$(ulimit -n 256; printf '%s' "$input" | bash "$HOOK" 2>&1); RC=$?; } 2> "$TMP/time"
+  CPU=$(awk '{ print $1 + $2 }' "$TMP/time")
+}
+HEREDOC="python3 - <<'PY'
+$(long_body 20000)
+PY"
+
+run_long "$HEREDOC";                                                       assert_allow "20KB heredoc"
+if awk -v c="$CPU" 'BEGIN { exit !(c <= 1.0) }'; then
+  echo "PASS: 20KB heredoc の CPU 時間 ${CPU}s (<= 1s)"; PASS=$((PASS+1))
+else
+  echo "FAIL: 20KB heredoc の CPU 時間 ${CPU}s (> 1s)"; FAIL=$((FAIL+1))
+fi
+run_long "cat .env
+$HEREDOC";                                                                 assert_decision "20KB の先頭に cat .env" "ask"
+run_long "$HEREDOC
+cat .env";                                                                 assert_decision "20KB の末尾に cat .env" "ask"
+run_long "$HEREDOC
+cat link-to-env";                                                          assert_decision "20KB の末尾に symlink→.env" "ask"
+run_long "$HEREDOC
+$RMRF";                                                                    assert_decision "20KB の末尾に rm -rf" "deny"
+run_long "$HEREDOC
+$EXP API_KEY=xxx";                                                         assert_decision "20KB の末尾に export API_KEY" "deny"
+run_long "$HEREDOC
+$ECHO_ENV";                                                                assert_decision "20KB の末尾に echo secret > .env" "deny"
+run_long "echo $(long_body 20000 | tr -d ' \n')";                          assert_allow "空白のない 20KB の 1 語"
+run_long "cat .env {,$(printf '{,%.0s' {1..2000})";                         assert_decision "閉じないブレースの連続" "ask"
+
+# 候補の列挙に失敗したら、素通りさせず止める
+NOAWK_BIN="$TMP/noawk"; mkdir -p "$NOAWK_BIN"
+for tool in bash cat sed grep jq xargs basename readlink; do ln -sf "$(command -v "$tool")" "$NOAWK_BIN/$tool"; done
+OUT=$(mkjson Bash "$TMP" command "ls" | PATH="$NOAWK_BIN" "$NOAWK_BIN/bash" "$HOOK" 2>&1); RC=$?
+assert_block "awk が無く候補を列挙できない"
 
 # ==================================================================
 # 合計
