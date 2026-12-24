@@ -27,7 +27,13 @@ if ! git diff --cached --quiet; then
     exit 0
   fi
   summary=$(git diff --cached --name-status | head -20)
-  git commit -q -m "chore: auto-sync config" -m "$summary"
+  # 共通 git フック（ADR-0013）の gitleaks がコミットを止めることがある
+  if ! git commit -q -m "chore: auto-sync config" -m "$summary" >/dev/null 2>&1; then
+    git reset -q
+    /usr/bin/osascript -e 'display notification "コミットが止まりました。~/.claude で git commit を実行して理由を確認してください" with title "config sync" sound name "Basso"' 2>/dev/null
+    echo '{"systemMessage": "config sync: コミットが止まりました（秘密情報の検査など）。~/.claude で git commit を実行して理由を確認してください。"}'
+    exit 0
+  fi
 fi
 
 # 2. リモートの変更を取り込み（オフライン等でfetch失敗なら次回に任せる）

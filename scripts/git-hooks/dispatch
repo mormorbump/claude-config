@@ -1,0 +1,104 @@
+#!/bin/bash
+# 全リポジトリ共通の git フック（git config --global core.hooksPath で有効にする）
+#
+#   pre-commit : gitleaks でステージ済みの差分を調べ、秘密情報があればコミットを止める
+#   pre-push   : semgrep で push するファイルを調べ、結果を表示する（既定では止めない）
+#   どのフックも、最後にリポジトリ自身の .git/hooks/<名前> を呼ぶ
+#
+# リポジトリごとの切り替え（git config で指定）:
+#   security.gitleaks  off          秘密情報の検査をやめる
+#   security.semgrep   off | block  検査をやめる | 指摘があれば push を止める
+# 誤検知は、行末に gitleaks:allow と書くか、.gitleaksignore に指紋を足す
+#
+# 経緯は adr/0013。macOS 標準の bash 3.2 で動くように書く。
+export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+name="$(basename "$0")"
+say() { printf '[git-hooks] %s\n' "$1" >&2; }
+setting() { git config --get "security.$1" 2>/dev/null; }
+
+# pre-push の標準入力は1度しか読めないので、控えてから使う
+input=""
+[ "$name" = "pre-push" ] && input="$(cat)"
+
+if [ "$name" = "pre-commit" ] && [ "$(setting gitleaks)" != "off" ]; then
+  if command -v gitleaks >/dev/null 2>&1; then
+    out="$(gitleaks git --pre-commit --staged --redact --no-banner --log-level error --verbose --exit-code 42 2>&1)"
+    code=$?
+    if [ "$code" -eq 42 ]; then
+      printf '%s\n' "$out" >&2
+      say "秘密情報らしい文字列を見つけたのでコミットを止めました。誤検知なら行末に gitleaks:allow と書いてください"
+      exit 1
+    elif [ "$code" -ne 0 ]; then
+      printf '%s\n' "$out" >&2
+      say "gitleaks が終了コード${code}で失敗しました。検査せずに続けます"
+    fi
+  else
+    say "gitleaks が見つからないので検査せずに続けます（brew install gitleaks）"
+  fi
+fi
+
+if [ "$name" = "pre-push" ] && [ "$(setting semgrep)" != "off" ] && command -v semgrep >/dev/null 2>&1; then
+  top="$(git rev-parse --show-toplevel 2>/dev/null)"
+  files=()
+  while read -r _ local_sha _ remote_sha; do
+    [ -n "$local_sha" ] || continue
+    case "$local_sha" in *[!0]*) ;; *) continue ;; esac   # ブランチの削除
+    base="$remote_sha"
+    case "$remote_sha" in
+      *[!0]*) git cat-file -e "${remote_sha}^{commit}" 2>/dev/null || base="" ;;
+      *) base="" ;;
+    esac
+    # 新しいブランチは、まだどのリモートにもない部分だけを見る
+    if [ -z "$base" ]; then
+      known="$(git rev-parse --verify -q '@{u}' || git rev-parse --verify -q origin/HEAD || git rev-parse --verify -q origin/main)"
+      [ -n "$known" ] && base="$(git merge-base "$local_sha" "$known" 2>/dev/null)"
+    fi
+    # 比べる相手がない最初の push は、空のツリーと比べて全ファイルを見る
+    [ -n "$base" ] || base="$(git hash-object -t tree /dev/null)"
+    while IFS= read -r -d '' f; do
+      [ -f "$top/$f" ] && files+=("$f")
+    done < <(git diff --name-only -z --diff-filter=ACMR "$base" "$local_sha" 2>/dev/null)
+  done <<< "$input"
+  if [ "${#files[@]}" -gt 0 ] && [ "${#files[@]}" -le 300 ]; then
+    # 送るのは規則の取得だけで、コードは送らない（--metrics=off）
+    out="$(cd "$top" && semgrep scan --config p/default --severity ERROR --error --metrics=off --quiet --timeout 10 -- "${files[@]}" 2>&1)"
+    code=$?
+    if [ "$code" -eq 1 ]; then
+      printf '%s\n' "$out" >&2
+      if [ "$(setting semgrep)" = "block" ]; then
+        say "semgrep の指摘があるので push を止めました"
+        exit 1
+      fi
+      say "semgrep の指摘があります。push は続けます"
+    elif [ "$code" -ne 0 ]; then
+      say "semgrep が終了コード${code}で失敗しました。検査せずに続けます"
+    fi
+  elif [ "${#files[@]}" -gt 300 ]; then
+    say "変更が${#files[@]}ファイルあるので semgrep を省きました"
+  fi
+fi
+
+# リポジトリ自身のフックへ引き継ぐ
+own="$(git rev-parse --git-common-dir 2>/dev/null)/hooks/$name"
+if [ -x "$own" ] && [ ! "$own" -ef "$0" ]; then
+  if [ "$name" = "pre-push" ]; then
+    # 空行を足さないように、入力があるときだけ改行を付ける
+    if [ -n "$input" ]; then printf '%s\n' "$input"; fi | "$own" "$@"
+    exit $?
+  fi
+  exec "$own" "$@"
+fi
+
+# core.hooksPath を使うと git lfs install がフックを置けないので、代わりに呼ぶ
+case "$name" in
+  pre-push|post-checkout|post-commit|post-merge)
+    if command -v git-lfs >/dev/null 2>&1 && git grep -q 'filter=lfs' -- '.gitattributes' '**/.gitattributes' 2>/dev/null; then
+      if [ "$name" = "pre-push" ]; then
+        if [ -n "$input" ]; then printf '%s\n' "$input"; fi | git lfs pre-push "$@"
+        exit $?
+      fi
+      exec git lfs "$name" "$@"
+    fi
+    ;;
+esac
+exit 0

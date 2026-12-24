@@ -19,7 +19,13 @@ trap 'rmdir "$LOCK" 2>/dev/null' EXIT
 git add -A
 if ! git diff --cached --quiet; then
   summary=$(git diff --cached --name-status | head -20)
-  git commit -q -m "chore: auto-sync skills" -m "$summary"
+  # 共通 git フック（claude-config の ADR-0013）の gitleaks がコミットを止めることがある
+  if ! git commit -q -m "chore: auto-sync skills" -m "$summary" >/dev/null 2>&1; then
+    git reset -q
+    /usr/bin/osascript -e 'display notification "コミットが止まりました。~/.claude/skills で git commit を実行して理由を確認してください" with title "skills sync" sound name "Basso"' 2>/dev/null
+    echo '{"systemMessage": "skills sync: コミットが止まりました（秘密情報の検査など）。~/.claude/skills で git commit を実行して理由を確認してください。"}'
+    exit 0
+  fi
 fi
 
 # 2. リモートの変更を取り込み（オフライン等でfetch失敗なら次回に任せる）

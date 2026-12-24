@@ -26,6 +26,7 @@ git clone git@github.com:mormorbump/claude-skills.git ~/.claude/skills
 ## 手動対応が必要なもの(repoに含まれない)
 
 - `rules/private/`: アカウント・身元関連のルール(git非トラック)。必要なら手動コピー
+- 全リポジトリ共通の git フック(ADR-0013): `brew install gitleaks semgrep` の後に `git config --global core.hooksPath ~/.claude/scripts/git-hooks` と `chmod 555 ~/.claude/scripts/git-hooks` を実行する。フックを置く道具は `~/.claude/scripts/with-local-hooks.sh` を通して実行する。`~/.claude` と `~/.claude/skills` では `git config security.semgrep off` も実行する
 - `scripts/.env`: Discord Botトークン。必要なら安全な手段で個別コピー
 - `~/.claude.json`: MCPサーバ設定はこのrepoの対象外(ADR-0001の既知の限界)。新PCで再設定
 - `settings.local.json`: マシンローカルのpermission設定。必要なら再作成

@@ -128,7 +128,11 @@
     "compact-plus@compact-plus-local": true,
     "jev-lint@jev-lint": true,
     "frontend-design@claude-plugins-official": true,
-    "claude-md-management@claude-plugins-official": true
+    "claude-md-management@claude-plugins-official": true,
+    "yomiyasu@yomiyasu": true,
+    "explainer@explainer": true,
+    "pstack@cursor-plugins": true,
+    "cyclomatic-complexity@cyclomatic-complexity-skill": true
   },
   "extraKnownMarketplaces": {
     "tsumiki": {
@@ -159,6 +163,30 @@
       "source": {
         "source": "github",
         "repo": "anthropics/claude-plugins-official"
+      }
+    },
+    "yomiyasu": {
+      "source": {
+        "source": "github",
+        "repo": "nanaism/yomiyasu"
+      }
+    },
+    "explainer": {
+      "source": {
+        "source": "github",
+        "repo": "mizchi/explainer"
+      }
+    },
+    "cursor-plugins": {
+      "source": {
+        "source": "github",
+        "repo": "cursor/plugins"
+      }
+    },
+    "cyclomatic-complexity-skill": {
+      "source": {
+        "source": "github",
+        "repo": "saurabhkumar8112/cyclomatic-complexity-skill"
       }
     }
   },
