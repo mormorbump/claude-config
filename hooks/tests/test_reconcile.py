@@ -329,9 +329,11 @@ class Plugins(Base):
         self.settings({"a@mk": True, "b@mk": True}, {"mk": "o/mk"})
         self.assertIn("失敗", self.hook())
         for _ in range(3):
-            self.assertEqual(self.hook(), "")  # 再試行を待つ回をはさむ
-            self.pass_retry_wait()
+            self.age(self.c / "plugins/installed_plugins.json")
             self.clear()
+            self.assertEqual(self.hook(), "")  # 再試行を待つ回をはさむ
+            self.assertEqual(self.calls(), [])
+            self.pass_retry_wait()
             self.assertEqual(self.hook(), "")
             self.assertTrue(self.calls("claude plugin install"))
 

@@ -1,0 +1,8 @@
+# 人が更新したプラグインの版。reconcile.py が書く（ADR-0015）
+compact-plus@compact-plus 1.3.2
+cyclomatic-complexity@cyclomatic-complexity-skill 567886f48506
+explainer@explainer 0.5.3
+jev-lint@jev-lint 0.7.0
+pstack@cursor-plugins 0.15.51
+shinkoku@shinkoku 0.6.3
+yomiyasu@yomiyasu 3.6.0

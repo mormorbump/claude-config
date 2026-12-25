@@ -1,0 +1,2 @@
+# 2台で同時に書き換えても競合で止まらないようにする（ADR-0015）
+/plugin-versions.txt merge=union

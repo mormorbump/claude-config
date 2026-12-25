@@ -21,17 +21,20 @@ git checkout -f -b main origin/main
 
 # 4) skills を clone
 git clone git@github.com:mormorbump/claude-skills.git ~/.claude/skills
+
+# 5) この PC で設定の自動適用を有効にする（プラグイン、常駐処理、git フックが入る。ADR-0015）
+python3 ~/.claude/scripts/reconcile.py enable
 ```
 
 ## 手動対応が必要なもの(repoに含まれない)
 
 - `rules/private/`: アカウント・身元関連のルール(git非トラック)。必要なら手動コピー
-- 全リポジトリ共通の git フック(ADR-0013): `brew install gitleaks semgrep` の後に `git config --global core.hooksPath ~/.claude/scripts/git-hooks` と `chmod 555 ~/.claude/scripts/git-hooks` を実行する。フックを置く道具は `~/.claude/scripts/with-local-hooks.sh` を通して実行する。`~/.claude` と `~/.claude/skills` では `git config security.semgrep off` も実行する
+- 全リポジトリ共通の git フック(ADR-0013): `brew install gitleaks semgrep` を実行する。git の設定は `reconcile.py` が行う。フックを置く道具は `~/.claude/scripts/with-local-hooks.sh` を通して実行する
+- ターミナル版 `claude` のログイン: `claude auth login`。切れると `reconcile.py` が通知する
 - `scripts/.env`: Discord Botトークン。必要なら安全な手段で個別コピー
 - `~/.claude.json`: MCPサーバ設定はこのrepoの対象外(ADR-0001の既知の限界)。新PCで再設定
 - `settings.local.json`: マシンローカルのpermission設定。必要なら再作成
-- launchd(`com.mormorbump.claude-skills-sync`): skills定期syncを新PCでも回すなら `~/Library/LaunchAgents` にplistを別途作成
-- launchd(`com.claude.job-knowledge-extract`): 日次ナレッジ抽出ジョブ(ADR-0002)。新PCでは `bash ~/.claude/scripts/jobs/install-launchd.sh` を1回実行(冪等)
+- launchd(`com.claude.job-knowledge-extract`): 日次ナレッジ抽出ジョブ(ADR-0002)。新PCでも動かすなら `bash ~/.claude/scripts/jobs/install-launchd.sh` を1回実行(冪等)。登録した後の内容の更新は `reconcile.py` が行う
 
 ## 日常の同期
 
@@ -39,6 +42,7 @@ git clone git@github.com:mormorbump/claude-skills.git ~/.claude/skills
 - **config(このrepo)**: Stop hook(`hooks/sync-config.sh`)が自動で双方向sync。commit前に追加行のsecretスキャンを行い、検出時はcommitを中止して通知する。rebase競合時も通知(手動解決)
 - **同期範囲は `.gitignore` のwhitelist方式で定義**(ADR-0001)。track対象に明示されたもの(CLAUDE.md / rules / adr / hooks / scripts / templates / evals / settings.json等)だけが同期され、それ以外(metrics / memory / logs / settings.local.json / rules/private)は黙って除外される。**新しいディレクトリを同期させたい場合はwhitelistへの追加が必要**(追加漏れはエラーにならず、単に同期されない)
 - **反映タイミングはStop hook駆動**(デーモンではない)。別PCへの反映は、そのPCでClaude Codeのセッションが1ターン終了したときにfetch+rebaseで取り込まれる
+- **PCへの適用**(ADR-0015): sync-config.sh が取り込みの後に `scripts/reconcile.py` を呼び、プラグイン、常駐処理、git フックの設定を同期した内容に合わせる。`enable` を実行したPCだけで動く。ずれを見るだけなら `python3 ~/.claude/scripts/reconcile.py check`、止めるなら `disable`
 - **履歴リライト(force push)への追従**: sync-config.shが共通祖先の消失を検出すると、ローカルを`backup-before-reset-*`ブランチに退避して`origin/main`へ自動`reset --hard`する。未トラックのローカルデータ(metrics/memory/logs)は影響を受けない
 
 ## アーキテクチャ
@@ -57,7 +61,7 @@ graph TB
         agent["エージェント（LLM・非決定的）"]
         pre["PreToolUse: block-secrets.sh<br/>fail-closed / Bash・Read・Grep<br/>秘密ファイル読取→ask, 危険操作→deny"]
         post["PostToolUse: metrics.sh<br/>fail-open / 全ツール, async"]
-        stop["Stop: sync-skills.sh / sync-config.sh<br/>secretスキャン→commit→fetch+rebase→push<br/>（他PCからの受信も同じタイミング）"]
+        stop["Stop: sync-skills.sh / sync-config.sh<br/>secretスキャン→commit→fetch+rebase→push<br/>→ reconcile.py でこのPCに適用<br/>（他PCからの受信も同じタイミング）"]
         agent -->|ツール実行要求| pre
         pre -->|allow / ask / deny| agent
         agent -->|実行後イベント| post

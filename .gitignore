@@ -3,10 +3,13 @@
 
 # --- track対象 ---
 !/.gitignore
+!/.gitattributes
 !/README.md
 !/CLAUDE.md
 !/keybindings.json
 !/settings.json
+# 人が更新したプラグインの版（ADR-0015）
+!/plugin-versions.txt
 !/statusline-command.sh
 
 !/rules/

@@ -2,6 +2,7 @@
 # ~/.claude (claude-config) を GitHub (origin/main) と双方向同期する
 # 呼び出し元: Claude Code Stop hook
 # 流れ: secretスキャン → ローカル変更をcommit → fetch+rebaseでリモート取込 → 先行分をpush
+#       → 取り込んだ設定をこのPCに適用（scripts/reconcile.py, ADR-0015）
 # track対象は .gitignore のwhitelistで制御 (ADR-0001 Section 3)
 REPO="$HOME/.claude"
 LOCK="$HOME/.claude/.config-sync.lock"
@@ -14,7 +15,18 @@ if [ -d "$LOCK" ] && [ -n "$(find "$LOCK" -maxdepth 0 -mmin +10 2>/dev/null)" ];
   rmdir "$LOCK" 2>/dev/null
 fi
 mkdir "$LOCK" 2>/dev/null || exit 0
-trap 'rmdir "$LOCK" 2>/dev/null' EXIT
+# 共通gitフックは書き込み禁止（ADR-0013）なので、取り込みの間だけ書き込みを許す
+GIT_HOOKS="$REPO/scripts/git-hooks"
+git_hooks_locked=0
+cleanup() {
+  [ "$git_hooks_locked" = 1 ] && chmod 555 "$GIT_HOOKS"
+  rmdir "$LOCK" 2>/dev/null
+}
+trap cleanup EXIT
+
+# このPCで更新したプラグインの版などを、同期するファイルに書く
+mkdir -p "$REPO/logs"
+python3 "$REPO/scripts/reconcile.py" publish >/dev/null 2>>"$REPO/logs/reconcile.log"
 
 # 1. ローカル変更をコミット（commit前に追加行をsecretスキャン）
 git add -A
@@ -38,6 +50,10 @@ fi
 
 # 2. リモートの変更を取り込み（オフライン等でfetch失敗なら次回に任せる）
 if git fetch -q origin main 2>/dev/null; then
+  if [ -d "$GIT_HOOKS" ] && [ ! -w "$GIT_HOOKS" ]; then
+    git_hooks_locked=1
+    chmod 755 "$GIT_HOOKS"
+  fi
   # 履歴リライト（force push）検出: 共通祖先がなければ rebase は必ず壊れるので、
   # ローカルをbackupブランチに退避してリモートへ自動追従する。
   # 未トラックのローカルデータ（metrics/memory/logs等）は reset --hard の影響を受けない
@@ -67,6 +83,10 @@ fi
 if [ -n "$(git log origin/main..HEAD --oneline 2>/dev/null)" ]; then
   if ! git push -q origin main >/dev/null 2>&1; then
     echo '{"systemMessage": "config sync: pushに失敗しました。後で ~/.claude で git push してください。"}'
+    exit 0
   fi
 fi
+
+# 4. 取り込んだ設定をこのPCに適用する。別のセッションの取り込みと重ならないよう、ロックは持ったままにする
+python3 "$REPO/scripts/reconcile.py" apply --hook 2>>"$REPO/logs/reconcile.log"
 exit 0
