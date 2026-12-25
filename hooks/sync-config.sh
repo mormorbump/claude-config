@@ -18,8 +18,12 @@ mkdir "$LOCK" 2>/dev/null || exit 0
 # 共通gitフックは書き込み禁止（ADR-0013）なので、取り込みの間だけ書き込みを許す
 GIT_HOOKS="$REPO/scripts/git-hooks"
 git_hooks_locked=0
-cleanup() {
+relock_git_hooks() {
   [ "$git_hooks_locked" = 1 ] && chmod 555 "$GIT_HOOKS"
+  git_hooks_locked=0
+}
+cleanup() {
+  relock_git_hooks
   rmdir "$LOCK" 2>/dev/null
 }
 trap cleanup EXIT
@@ -88,5 +92,6 @@ if [ -n "$(git log origin/main..HEAD --oneline 2>/dev/null)" ]; then
 fi
 
 # 4. 取り込んだ設定をこのPCに適用する。別のセッションの取り込みと重ならないよう、ロックは持ったままにする
+relock_git_hooks
 python3 "$REPO/scripts/reconcile.py" apply --hook 2>>"$REPO/logs/reconcile.log"
 exit 0

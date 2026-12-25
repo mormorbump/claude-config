@@ -655,6 +655,11 @@ class Sync(Base):
         self.sync()
         self.assertEqual(self.lock(), {"a@mk": "3.0.0"})
 
+    def test_ずれがなければ同期は何も言わない(self):
+        self.clear()
+        self.assertEqual(self.sync(), "")
+        self.assertEqual(self.calls("osascript"), [])
+
     def test_記録やログは同期されない(self):
         self.assertTrue((self.c / "state" / "reconcile" / "state.json").exists())
         names = git("ls-files", cwd=self.other, env=self.env).splitlines()
