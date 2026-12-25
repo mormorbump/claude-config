@@ -21,7 +21,7 @@
 ## 制約
 
 - フックを置く道具（grepathy、lefthook、`git lfs install` など）は、`core.hooksPath` の先を書き換える。grepathy を試したときに実際に起きた。防ぐために `scripts/git-hooks/` を書き込み禁止（`chmod 555`）にし、道具は `scripts/with-local-hooks.sh <コマンド>` を通して実行する。こうするとフックは `.git/hooks` に置かれ、共通フックから呼ばれる。
-- 書き込み禁止なので、`dispatch` を直すときと、ほかのマシンでの変更を同期で受け取るときは、先に `chmod 755` にする。
+- 書き込み禁止なので、`dispatch` を直すときは先に `chmod 755` にする。ほかのマシンでの変更を同期で受け取るときは、`sync-config.sh` が一時的に書き込みを許す（ADR-0015）。
 - リポジトリが自分で `core.hooksPath` を設定している場合（husky など）は、そちらが優先され、この検査は動かない。
 - pre-commit フレームワークの `pre-commit install` は、`core.hooksPath` があると拒否する。使うリポジトリでは `git config --local core.hooksPath .git/hooks` を先に実行する。
 - `reference-transaction` などの頻繁に呼ばれるフックは引き継がない。

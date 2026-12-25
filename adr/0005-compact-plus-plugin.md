@@ -52,5 +52,5 @@ ADR-0004 で `~/.claude/tmp/` に移したが、plugin は TMPDIR 固定でパ�
   claude plugin install compact-plus@compact-plus
   ```
 
-- プラグイン本体と版の情報（`~/.claude/plugins/`）は同期の対象外なので、更新は PC ごとに行う
+- プラグイン本体と版の情報（`~/.claude/plugins/`）は同期の対象外で、PC ごとに入れる必要がある。2026-12-25 から `scripts/reconcile.py` が自動で行う（ADR-0015）
 - 1.3.2 の `/compact-plus` skill は `$CLAUDE_CODE_SESSION_ID` を使い、`~/.claude/scripts/get-session-id.sh` を参照しない。「残したもの」に挙げた session-map hook と `get-session-id.sh` は、plugin の前提ではなくなった
