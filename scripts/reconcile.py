@@ -19,6 +19,7 @@ import shutil
 import subprocess
 import sys
 import time
+import traceback
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
@@ -50,6 +51,7 @@ HOUR, DAY = 3600, 86400
 MAX_REMOVALS = 3
 RETRY_AFTER = 6 * HOUR
 SETTLE = 60
+RETRY_WAIT = float(os.environ.get("RECONCILE_RETRY_WAIT", "1"))
 
 
 class Broken(Exception):
@@ -67,7 +69,7 @@ def read_json(path, default):
 
 def write_text(path, text):
     """変わったときだけ、途中の状態を見せずに書く。"""
-    if path.exists() and path.read_text(encoding="utf-8") == text:
+    if path.exists() and path.read_bytes() == text.encode():
         return
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{os.getpid()}")
@@ -116,11 +118,25 @@ class Reconciler:
     def __init__(self, hook=False, dry=False, force=False):
         self.hook, self.dry, self.force = hook, dry, force
         self.now = time.time()
-        self.state = read_json(STATE_DIR / "state.json", {})
         self.done, self.notes = [], []  # 直したこと、伝えること（キー, 文, 間隔）
         self.skipped = False  # 今回は確かめていない項目がある
+        self.tried = set()  # 今回、直す必要があった項目
+        self.state = self.load_state()
 
     # --- 記録と通知 ---
+    def load_state(self):
+        path = STATE_DIR / "state.json"
+        try:
+            state = read_json(path, {})
+            if isinstance(state, dict):
+                return state
+        except Broken:
+            pass
+        if not self.dry:
+            path.replace(path.with_suffix(".broken"))
+        self.note("state", f"reconcile.py の記録が壊れていたので {path.with_suffix('.broken').name} に退避しました。")
+        return {}
+
     def save(self):
         if not self.dry:
             write_text(STATE_DIR / "state.json", json.dumps(self.state, ensure_ascii=False, indent=1) + "\n")
@@ -131,6 +147,7 @@ class Reconciler:
     def fix(self, key, label, action):
         """action は (成否, 説明) を返す。失敗したら、hook からは 6 時間あけて再試行する。"""
         failed = self.state.setdefault("failed", {})
+        self.tried.add(key)
         if self.hook and self.now - failed.get(key, 0) < RETRY_AFTER:
             return False
         if self.dry:
@@ -143,7 +160,7 @@ class Reconciler:
         else:
             failed[key] = self.now
             last = detail.splitlines()[-1][:200] if detail else "理由は不明"
-            self.note(f"failed:{key}", f"失敗: {label}（{last}）", every=0)
+            self.note(f"failed:{key}", f"失敗: {label}（{last}）")
         return ok
 
     def report(self):
@@ -157,8 +174,9 @@ class Reconciler:
             lines.append(text)
         # 解消した項目は、また起きたときにすぐ伝えられるように忘れる
         if not self.skipped:
-            current = {k for k, _, _ in self.notes}
-            self.state["told"] = {k: v for k, v in told.items() if k in current or k == "auth"}
+            failed = self.state["failed"] = {k: v for k, v in self.state.get("failed", {}).items() if k in self.tried}
+            current = {k for k, _, _ in self.notes} | {f"failed:{k}" for k in failed} | {"auth"}
+            self.state["told"] = {k: v for k, v in told.items() if k in current}
         return lines
 
     # --- プラグイン ---
@@ -186,6 +204,18 @@ class Reconciler:
         if src.get("ref") or src.get("sha"):
             return None
         return {"github": src.get("repo"), "git": src.get("url")}.get(src.get("source"))
+
+    def auto_updates(self, name):
+        """Claude Code が自動で更新する配布元か。"""
+        for entry in (self.declared.get(name, {}), self.known.get(name, {})):
+            if "autoUpdate" in entry:
+                return bool(entry["autoUpdate"])
+        repo = (self.known.get(name, {}).get("source") or {}).get("repo") or ""
+        return repo.startswith("anthropics/") and name not in ("knowledge-work-plugins", "first-party-plugins")
+
+    def versioned(self):
+        """版の一覧で管理するプラグイン。"""
+        return [p for p in self.wanted() if not self.auto_updates(self.market(p))]
 
     def wanted(self):
         return [p for p, on in self.enabled.items() if on and self.market(p) not in BUILTIN]
@@ -266,7 +296,7 @@ class Reconciler:
 
     def update_versions(self):
         lock, seen, refreshed = read_pairs(LOCK_FILE), self.state.setdefault("versions", {}), set()
-        for pid in self.wanted():
+        for pid in self.versioned():
             have, want = self.installed.get(pid), lock.get(pid)
             if not have or not want or have == want or newer(have, want):
                 continue
@@ -282,7 +312,8 @@ class Reconciler:
                 ok, out = self.cli("update", pid, "--scope", "user")
                 self.read_installed()
                 got = self.installed.get(pid, "")
-                return ok and not newer(want, got), f"{out}\n更新後の版は {got}、一覧の版は {want}"
+                said = out.splitlines()[-1] if out else ""
+                return ok and not newer(want, got), f"更新後の版は {got}。{said}"
             self.fix(f"update:{pid}", f"プラグイン {pid} を {have} から更新する（一覧の版は {want}）", update)
 
     def remember_versions(self):
@@ -298,7 +329,7 @@ class Reconciler:
     def publish_versions(self):
         self.load_plugins()
         lock, seen = read_pairs(LOCK_FILE), self.state.setdefault("versions", {})
-        for pid in self.wanted():
+        for pid in self.versioned():
             have, want, last = self.installed.get(pid), lock.get(pid), seen.get(pid, {})
             if not have or have == want:
                 continue
@@ -308,47 +339,61 @@ class Reconciler:
                 lock[pid] = have
                 seen[pid] = {"installed": have, "listed": have}
         write_pairs(LOCK_FILE, "人が更新したプラグインの版。reconcile.py が書く（ADR-0015）",
-                    {p: v for p, v in lock.items() if p in self.enabled})
+                    {p: v for p, v in lock.items() if p in self.enabled and not self.auto_updates(self.market(p))})
 
     # --- 常駐処理 ---
     def agents(self):
         if shutil.which("launchctl") is None:
             return
         domain = f"gui/{os.getuid()}"
+        pending = self.state.setdefault("agents_pending", [])  # 外した後、まだ登録できていないもの
         for label, template, required in AGENTS:
             target = HOME / "Library" / "LaunchAgents" / f"{label}.plist"
-            if not template.exists() or "__HOME__" not in template.read_text(encoding="utf-8"):
+            if not template.exists() or not (target.exists() or required):
                 continue
-            if not target.exists() and not required:
+            body = template.read_text(encoding="utf-8")
+            if "__HOME__" not in body:
+                self.note(f"template:{label}", f"{template.name} のひな形に __HOME__ がないので、確かめられません。")
                 continue
-            body = template.read_text(encoding="utf-8").replace("__HOME__", str(HOME))
+            body = body.replace("__HOME__", str(HOME))
             want = plistlib.loads(body.encode())
             try:
                 same = plistlib.loads(target.read_bytes()) == want
-            except (OSError, ValueError, plistlib.InvalidFileException):
+            except Exception:  # ない、または壊れている。どちらも書き直す
                 same = False
             rc, out = run("launchctl", "print", f"{domain}/{label}")
             loaded = rc == 0
-            if same and (loaded or not required):
+            wants_load = loaded or required or label in pending
+            if same and (loaded or not wants_load):
+                if label in pending:
+                    pending.remove(label)
                 code = re.search(r"last exit code = (\d+)", out)
                 if required and code and code.group(1) != "0":
                     self.note(f"agent:{label}", f"常駐処理 {label} が終了コード {code.group(1)} で失敗しています。")
                 continue
 
-            def install(label=label, target=target, body=body, want=want, loaded=loaded, required=required):
+            if re.search(r"^\s*state = running", out, re.M):
+                self.skipped = True
+                continue
+
+            def install(label=label, target=target, body=body, want=want, loaded=loaded, wants_load=wants_load):
+                if wants_load and label not in pending:
+                    pending.append(label)
+                    self.save()
                 for key in ("StandardOutPath", "StandardErrorPath"):
                     if want.get(key):
                         Path(want[key]).parent.mkdir(parents=True, exist_ok=True)
                 write_text(target, body)
                 if loaded:
                     run("launchctl", "bootout", f"{domain}/{label}")
-                if not loaded and not required:
+                if not wants_load:
                     return True, ""
                 for _ in range(5):  # 直前の登録が消えるまで少しかかる
                     rc, out = run("launchctl", "bootstrap", domain, str(target))
                     if rc == 0:
+                        pending.remove(label)
                         return True, ""
-                    time.sleep(1)
+                    time.sleep(RETRY_WAIT)
                 return False, out
             self.fix(f"agent:{label}", f"常駐処理 {label} を登録し直す", install)
 
@@ -409,11 +454,11 @@ class Reconciler:
 
     @staticmethod
     def clean_url(url):
-        """URL に書かれた利用者名やトークンを落とす。"""
+        """認証情報を除いた https と git@ だけを残す。ほかはトークンや手元のパスを含みうる。"""
         parts = urlsplit(url)
-        if parts.scheme in ("http", "https"):
+        if parts.scheme == "https":
             return urlunsplit((parts.scheme, parts.netloc.rpartition("@")[2], parts.path, "", ""))
-        return url if re.fullmatch(r"\S+", url) else "-"
+        return url if re.fullmatch(r"git@[\w.-]+:[\w./-]+", url) else "-"
 
     def external(self):
         listed, local = read_pairs(EXTERNAL), self.local_external()
@@ -425,25 +470,34 @@ class Reconciler:
     def publish_external(self):
         listed, local = read_pairs(EXTERNAL), self.local_external()
         removed = set(self.state.get("external", [])) - set(local)
-        merged = {k: v for k, v in listed.items() if k not in removed} | local
+        # 一覧にある名前は書き換えない。取得元の書き方が PC ごとに違うと、書き換え合う
+        merged = local | {k: v for k, v in listed.items() if k not in removed}
         if merged or EXTERNAL.exists():
             write_pairs(EXTERNAL, "同期の対象外にしている外部スキルと取得元。reconcile.py が書く", merged)
 
     # --- まとめ ---
+    def guard(self, step):
+        """1 つの確認が失敗しても、残りを続ける。"""
+        try:
+            step()
+        except Exception as e:
+            self.skipped = True
+            if not isinstance(e, Broken):
+                traceback.print_exc()
+            self.note(f"broken:{step.__name__}", f"{step.__name__} の確認が失敗しました（{type(e).__name__}: {e}）。")
+
     def publish(self):
-        self.publish_versions()
-        self.publish_external()
+        self.guard(self.publish_versions)
+        self.guard(self.publish_external)
         self.save()
 
     def apply(self):
-        for step in (self.plugins, self.agents, self.git_hooks, self.tools, self.login, self.external):
-            try:
-                step()
-            except Broken as e:
-                self.skipped = True
-                self.note(f"broken:{step.__name__}", f"{e}。{step.__name__} の確認を飛ばしました。")
+        self.guard(self.plugins)
         if hasattr(self, "installed"):
             self.remember_versions()
+            self.save()
+        for step in (self.agents, self.git_hooks, self.tools, self.login, self.external):
+            self.guard(step)
         lines = self.report()
         self.save()
         return lines

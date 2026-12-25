@@ -69,6 +69,8 @@ H = Path(os.environ["HOME"]); F = H / "launchd.json"
 d = json.loads(F.read_text()) if F.exists() else {}
 a = sys.argv[1:]
 with open(H / "calls.log", "a") as f: f.write("launchctl " + " ".join(a) + "\n")
+fail = H / "fail.json"
+if fail.exists() and "launchctl " + a[0] in json.loads(fail.read_text()): sys.exit(5)
 if a[0] == "bootstrap":
     label = plistlib.loads(Path(a[2]).read_bytes())["Label"]
     if label in d: sys.exit(5)
@@ -77,6 +79,7 @@ elif a[0] in ("bootout", "print"):
     label = a[1].split("/")[-1]
     if label not in d: sys.exit(113)
     if a[0] == "bootout": d.pop(label)
+    elif d[label] == "running": print("\tstate = running")
     else: print("\tlast exit code = " + d[label])
 F.write_text(json.dumps(d))
 '''
@@ -92,8 +95,8 @@ def git(*args, cwd, env):
 class Base(unittest.TestCase):
     def setUp(self):
         self.home = Path(tempfile.mkdtemp(prefix="reconcile-")).resolve()
-        self.addCleanup(shutil.rmtree, self.home, ignore_errors=True)
         self.c = self.home / ".claude"
+        self.addCleanup(self.clean)
         self.bin = self.home / "bin"
         for d in (self.c / "plugins", self.c / "skills" / "setup", self.c / "scripts" / "git-hooks",
                   self.c / "scripts" / "jobs" / "launchd", self.bin):
@@ -104,7 +107,7 @@ class Base(unittest.TestCase):
             p.write_text(body)
             p.chmod(0o755)
         self.env = {"HOME": str(self.home), "PATH": f"{self.bin}:{Path(sys.executable).parent}:/usr/bin:/bin",
-                    "RECONCILE_EXTRA_PATH": "", "GIT_CONFIG_NOSYSTEM": "1", "LANG": "en_US.UTF-8",
+                    "RECONCILE_EXTRA_PATH": "", "RECONCILE_RETRY_WAIT": "0", "GIT_CONFIG_NOSYSTEM": "1", "LANG": "en_US.UTF-8",
                     "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
                     "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
         for repo in (self.c, self.c / "skills"):
@@ -116,6 +119,12 @@ class Base(unittest.TestCase):
         self.settings({"a@mk": True}, {"mk": "o/mk"})
         self.known({"mk": ("o/mk", {"a": "1.0.0", "b": "1.0.0"})})
         self.installed({"a@mk": "1.0.0"})
+
+    def clean(self):
+        hooks = self.c / "scripts" / "git-hooks"
+        if hooks.exists():
+            hooks.chmod(0o755)  # 書き込み禁止のままだと消せない
+        shutil.rmtree(self.home)
 
     # --- 準備 ---
     def write_template(self, label, folder, script):
@@ -159,6 +168,15 @@ class Base(unittest.TestCase):
         out = self.run_py("enable")
         self.clear()
         return out
+
+    def edit_state(self, **changes):
+        p = self.c / "state" / "reconcile" / "state.json"
+        self.dump(p, json.loads(p.read_text()) | changes)
+
+    def pass_retry_wait(self):
+        """失敗から 6 時間たった状態にする。"""
+        self.edit_state(failed={k: 1 for k in json.loads(
+            (self.c / "state/reconcile/state.json").read_text())["failed"]})
 
     def hook(self):
         out = self.run_py("apply", "--hook").strip()
@@ -305,6 +323,18 @@ class Plugins(Base):
         self.run_py("apply")  # 手動なら待たない
         self.assertIn("b@mk", self.now_installed())
 
+    def test_直らない失敗の通知を再試行のたびに出さない(self):
+        self.enable()
+        self.dump(self.home / "fail.json", ["plugin install"])
+        self.settings({"a@mk": True, "b@mk": True}, {"mk": "o/mk"})
+        self.assertIn("失敗", self.hook())
+        for _ in range(3):
+            self.assertEqual(self.hook(), "")  # 再試行を待つ回をはさむ
+            self.pass_retry_wait()
+            self.clear()
+            self.assertEqual(self.hook(), "")
+            self.assertTrue(self.calls("claude plugin install"))
+
 
 class Versions(Base):
     def upstream(self, v):
@@ -378,6 +408,31 @@ class Versions(Base):
         self.run_py("publish")
         self.assertEqual(self.lock(), {"a@mk": "1.0.0"})
 
+    def test_自動更新される配布元のプラグインは一覧に載せない(self):
+        self.catalog({"anthropics/x": {"name": "claude-plugins-official", "plugins": {"f": "1.0.0"}}})
+        self.settings({"f@claude-plugins-official": True, "a@mk": True}, {"claude-plugins-official": "anthropics/x", "mk": "o/mk"})
+        s = json.loads((self.c / "settings.json").read_text())
+        s["extraKnownMarketplaces"]["mk"]["autoUpdate"] = True
+        self.dump(self.c / "settings.json", s)
+        self.known({"claude-plugins-official": ("anthropics/x", {"f": "1.0.0"}), "mk": ("o/mk", {"a": "1.0.0"})})
+        self.installed({"f@claude-plugins-official": "1.0.0", "a@mk": "1.0.0"})
+        self.enable()
+        self.installed({"f@claude-plugins-official": "1.1.0", "a@mk": "1.1.0"})
+        self.run_py("publish")
+        self.assertEqual(self.lock(), {})
+
+    def test_途中で別の確認が失敗しても自動で入った版を一覧に書かない(self):
+        self.enable()
+        self.upstream("3.0.0")
+        self.versions("a@mk 2.0.0\n")
+        (self.c / "scripts/jobs/launchd" / f"{JOB_LABEL}.plist").write_text("__HOME__ <broken")
+        agent = self.home / "Library/LaunchAgents" / f"{JOB_LABEL}.plist"
+        agent.write_text("x")
+        self.assertIn("agents", self.hook())
+        self.assertEqual(self.now_installed()["a@mk"], "3.0.0")
+        self.run_py("publish")
+        self.assertEqual(self.lock()["a@mk"], "2.0.0")
+
     def test_変化がなければ一覧を書き換えない(self):
         self.enable()
         p = self.c / "plugin-versions.txt"
@@ -427,6 +482,59 @@ class Machine(Base):
         self.assertIn(SKILLS_LABEL, self.hook())
         self.assertEqual(self.hook(), "")
 
+    def broken_job(self):
+        self.enable()
+        self.agent(JOB_LABEL).write_bytes(plistlib.dumps({"Label": JOB_LABEL, "ProgramArguments": ["/old"]}))
+        self.dump(self.home / "launchd.json", {SKILLS_LABEL: "0", JOB_LABEL: "0"})
+
+    def test_登録し直しに失敗したジョブは成功するまで再試行する(self):
+        self.broken_job()
+        self.dump(self.home / "fail.json", ["launchctl bootstrap"])
+        self.assertIn(JOB_LABEL, self.hook())
+        self.assertNotIn(JOB_LABEL, self.loaded())
+        self.dump(self.home / "fail.json", [])
+        self.assertIn(JOB_LABEL, self.run_py("check", rc=1))
+        self.pass_retry_wait()
+        self.hook()
+        self.assertIn(JOB_LABEL, self.loaded())
+        self.run_py("check")
+        # 登録できた後に人が止めたら、戻さない
+        self.dump(self.home / "launchd.json", {SKILLS_LABEL: "0"})
+        self.hook()
+        self.assertNotIn(JOB_LABEL, self.loaded())
+
+    def test_実行中のジョブは止めずに次回に回す(self):
+        self.broken_job()
+        self.dump(self.home / "launchd.json", {SKILLS_LABEL: "0", JOB_LABEL: "running"})
+        self.clear()
+        self.assertEqual(self.hook(), "")
+        self.assertFalse(self.calls("launchctl bootout"))
+        self.assertIn("/old", self.agent(JOB_LABEL).read_text())
+        self.dump(self.home / "launchd.json", {SKILLS_LABEL: "0", JOB_LABEL: "0"})
+        self.hook()
+        self.assertNotIn("/old", self.agent(JOB_LABEL).read_text())
+
+    def test_壊れたplistは書き直す(self):
+        self.enable()
+        for body in (b"<plist><broken", plistlib.dumps({"Label": "x"}, fmt=plistlib.FMT_BINARY)):
+            self.agent(SKILLS_LABEL).write_bytes(body)
+            self.assertIn("直しました", self.hook())
+            self.assertIn("sync-skills.sh", self.agent(SKILLS_LABEL).read_text())
+
+    def test_ひな形に置き換える場所がなければ通知する(self):
+        (self.c / "skills/setup" / f"{SKILLS_LABEL}.plist").write_bytes(plistlib.dumps({"Label": SKILLS_LABEL}))
+        self.assertIn("__HOME__", self.enable())
+
+    def test_記録が壊れていても有効にし直せる(self):
+        self.enable()
+        st = self.c / "state/reconcile/state.json"
+        for text in ("", "[]"):
+            st.write_text(text)
+            self.run_py("publish")
+            self.assertIn("reconcile.py enable", self.hook())
+            self.enable()
+            self.assertEqual(self.hook(), "")
+
     def test_gitの共通フックを設定し書き込み禁止にする(self):
         self.enable()
         out = git("config", "--global", "core.hooksPath", cwd=self.home, env=self.env).strip()
@@ -445,11 +553,7 @@ class Machine(Base):
         self.enable()
         (self.bin / "gitleaks").unlink()
         self.dump(self.home / "auth.json", False)
-        # 有効化のときに確かめた時刻を消し、間隔をあけた状態にする
-        st = self.c / "state/reconcile/state.json"
-        d = json.loads(st.read_text())
-        d["auth_checked"] = 0
-        self.dump(st, d)
+        self.edit_state(auth_checked=0)  # 前回の確認から間隔をあけた状態にする
         msg = self.hook()
         self.assertIn("gitleaks", msg)
         self.assertIn("claude auth login", msg)
@@ -474,6 +578,17 @@ class Machine(Base):
         self.assertIn("mino-x", self.enable())
         self.assertIn("mino-x", (self.c / "skills" / "external-skills.txt").read_text())
 
+    def test_一覧にある外部スキルの取得元は書き換えない(self):
+        ext = self.home / "ext"
+        ext.mkdir()
+        git("init", "-q", cwd=ext, env=self.env)
+        git("remote", "add", "origin", "https://example.com/m/x.git", cwd=ext, env=self.env)
+        (self.c / "skills" / ".gitignore").write_text("/mino-*\n")
+        (self.c / "skills" / "mino-x").symlink_to(ext)
+        (self.c / "skills" / "external-skills.txt").write_text("mino-x git@example.com:m/x.git\n")
+        self.enable()
+        self.assertIn("mino-x git@example.com:m/x.git\n", (self.c / "skills" / "external-skills.txt").read_text())
+
     def test_自分で消した外部スキルは一覧から外す(self):
         ext = self.home / "ext"
         ext.mkdir()
@@ -496,8 +611,7 @@ class Sync(Base):
         shutil.copy(SCRIPT, self.c / "scripts" / "reconcile.py")
         shutil.copy(REPO / ".gitattributes", self.c / ".gitattributes")
         (self.c / "scripts" / "git-hooks" / "dispatch").write_text("#!/bin/sh\nexit 0\n")
-        (self.c / ".gitignore").write_text(
-            "/*\n!/.gitignore\n!/.gitattributes\n!/settings.json\n!/plugin-versions.txt\n!/scripts/\n!/hooks/\n**/__pycache__/\n")
+        shutil.copy(REPO / ".gitignore", self.c / ".gitignore")
         self.remote = self.home / "remote.git"
         git("init", "-q", "--bare", "-b", "main", str(self.remote), cwd=self.home, env=self.env)
         git("remote", "add", "origin", str(self.remote), cwd=self.c, env=self.env)
@@ -539,6 +653,22 @@ class Sync(Base):
         self.sync()
         self.assertEqual(self.lock(), {"a@mk": "3.0.0"})
 
+    def test_記録やログは同期されない(self):
+        self.assertTrue((self.c / "state" / "reconcile" / "state.json").exists())
+        names = git("ls-files", cwd=self.other, env=self.env).splitlines()
+        self.assertIn("plugin-versions.txt", names)
+        self.assertIn(".gitattributes", names)
+        self.assertFalse([n for n in names if n.startswith(("state/", "logs/", "plugins/", "skills/"))])
+
+    def test_別のセッションが同期中なら何もしない(self):
+        (self.c / ".config-sync.lock").mkdir()
+        self.clear()
+        r = subprocess.run(["/bin/bash", str(self.c / "hooks" / "sync-config.sh")], env=self.env,
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual((r.returncode, r.stdout), (0, ""))
+        self.assertTrue((self.c / ".config-sync.lock").exists())
+        self.assertEqual(self.calls("launchctl"), [])
+
     def test_書き込み禁止のフックも同期で更新され禁止に戻る(self):
         d = self.c / "scripts" / "git-hooks"
         self.assertEqual(stat.S_IMODE(d.stat().st_mode), 0o555)
@@ -548,7 +678,14 @@ class Sync(Base):
         self.assertEqual(stat.S_IMODE(d.stat().st_mode), 0o555)
 
 
-class VersionOrder(unittest.TestCase):
+class Pure(unittest.TestCase):
+    def test_取得元URLは安全な形だけ残す(self):
+        from reconcile import Reconciler
+        for url, want in {"https://u:tok@h.com/a/b.git?x=1": "https://h.com/a/b.git",
+                          "git@github.com:a/b.git": "git@github.com:a/b.git",
+                          "ssh://u:tok@h.com/a.git": "-", "/Users/me/a": "-", "http://u:t@h/a": "-"}.items():
+            self.assertEqual(Reconciler.clean_url(url), want)
+
     def test_比較(self):
         from reconcile import newer
         self.assertTrue(newer("1.10.0", "1.9.0"))
